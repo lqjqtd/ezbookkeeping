@@ -920,6 +920,12 @@ const toolMenus = computed<ImportTransactionCheckDataMenu[]>(() => [
         onClick: () => showBatchCreateInvalidItemDialog('tag', allInvalidTransactionTagNames.value)
     },
     {
+        prependIcon: mdiShapePlusOutline,
+        title: tt('Create Nonexistent Accounts'),
+        disabled: isEditing.value || !allInvalidAccountNames.value || allInvalidAccountNames.value.length < 1,
+        onClick: () => showBatchCreateInvalidItemDialog('account', allInvalidAccountNames.value)
+    },
+    {
         prependIcon: mdiPencilBoxMultipleOutline,
         title: tt('Batch Convert Expense Transaction to Income Transaction'),
         disabled: isEditing.value || selectedExpenseTransactionCount.value < 1,
@@ -2078,10 +2084,32 @@ function showBatchCreateInvalidItemDialog(type: BatchCreateDialogDataType, inval
         return;
     }
 
-    batchCreateDialog.value?.open({
+    const openOptions: { type: BatchCreateDialogDataType, invalidItems?: NameValue[], itemCurrencies?: Record<string, string> } = {
         type: type,
         invalidItems: invalidItems
-    }).then(result => {
+    };
+
+    if (type === 'account' && props.importTransactions) {
+        const accountCurrencies: Record<string, string> = {};
+
+        for (const transaction of props.importTransactions) {
+            if (transaction.originalSourceAccountName && (!transaction.sourceAccountId || transaction.sourceAccountId === '0' || !allAccountsMap.value[transaction.sourceAccountId])) {
+                if (!accountCurrencies[transaction.originalSourceAccountName] && transaction.originalSourceAccountCurrency) {
+                    accountCurrencies[transaction.originalSourceAccountName] = transaction.originalSourceAccountCurrency;
+                }
+            }
+
+            if (transaction.type === TransactionType.Transfer && transaction.originalDestinationAccountName && (!transaction.destinationAccountId || transaction.destinationAccountId === '0' || !allAccountsMap.value[transaction.destinationAccountId])) {
+                if (!accountCurrencies[transaction.originalDestinationAccountName] && transaction.originalDestinationAccountCurrency) {
+                    accountCurrencies[transaction.originalDestinationAccountName] = transaction.originalDestinationAccountCurrency;
+                }
+            }
+        }
+
+        openOptions.itemCurrencies = accountCurrencies;
+    }
+
+    batchCreateDialog.value?.open(openOptions).then(result => {
         if (!result || !result.sourceTargetMap) {
             return;
         }
@@ -2123,6 +2151,26 @@ function showBatchCreateInvalidItemDialog(type: BatchCreateDialogDataType, inval
 
                         if (targetItem && (!tagId || tagId === '0' || !allTagsMap.value[tagId])) {
                             importTransaction.tagIds[tagIndex] = targetItem;
+                            updated = true;
+                        }
+                    }
+                } else if (type === 'account') {
+                    const sourceAccountId = importTransaction.sourceAccountId;
+                    const originalSourceAccountName = importTransaction.originalSourceAccountName;
+                    const destinationAccountId = importTransaction.destinationAccountId;
+                    const originalDestinationAccountName = importTransaction.originalDestinationAccountName;
+                    const targetSourceItem = sourceTargetMap[originalSourceAccountName];
+
+                    if (targetSourceItem && (!sourceAccountId || sourceAccountId === '0' || !allAccountsMap.value[sourceAccountId])) {
+                        importTransaction.sourceAccountId = targetSourceItem;
+                        updated = true;
+                    }
+
+                    if (importTransaction.type === TransactionType.Transfer && originalDestinationAccountName) {
+                        const targetDestItem = sourceTargetMap[originalDestinationAccountName];
+
+                        if (targetDestItem && (!destinationAccountId || destinationAccountId === '0' || !allAccountsMap.value[destinationAccountId])) {
+                            importTransaction.destinationAccountId = targetDestItem;
                             updated = true;
                         }
                     }

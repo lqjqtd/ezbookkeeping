@@ -391,6 +391,10 @@ func startWebServer(c *core.CliContext) error {
 			apiV1Route.POST("/accounts/move.json", bindApi(api.Accounts.AccountMoveHandler, config))
 			apiV1Route.POST("/accounts/delete.json", bindApi(api.Accounts.AccountDeleteHandler, config))
 			apiV1Route.POST("/accounts/sub_account/delete.json", bindApi(api.Accounts.SubAccountDeleteHandler, config))
+			apiV1Route.POST("/accounts/convert-type.json", bindApi(api.Accounts.AccountConvertTypeHandler, config))
+			apiV1Route.POST("/accounts/merge-to-group.json", bindApi(api.Accounts.AccountsMergeToGroupHandler, config))
+			apiV1Route.POST("/accounts/detach-sub-account.json", bindApi(api.Accounts.AccountDetachSubAccountHandler, config))
+			apiV1Route.POST("/accounts/move-to-group.json", bindApi(api.Accounts.AccountMoveToGroupHandler, config))
 
 			// Transactions
 			apiV1Route.GET("/transactions/count.json", bindApi(api.Transactions.TransactionCountHandler, config))

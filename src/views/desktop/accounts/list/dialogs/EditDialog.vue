@@ -29,7 +29,13 @@
                         <template v-if="account.type === AccountType.MultiSubAccounts.type">
                             <v-tab :key="idx" :value="idx" v-for="(subAccount, idx) in subAccounts">
                                 <span>{{ tt('Sub Account') + ' #' + (idx + 1) }}</span>
-                                <v-btn class="ms-2" color="error" size="24" variant="text"
+                                <v-btn class="ms-2" color="default" size="24" variant="text"
+                                       :icon="mdiCallSplit"
+                                       v-if="editAccountId && !isNewAccount(subAccount)"
+                                       @click="detachSubAccount(subAccount)">
+                                    <v-tooltip activator="parent" location="top">{{ tt('Detach from Group') }}</v-tooltip>
+                                </v-btn>
+                                <v-btn class="ms-1" color="error" size="24" variant="text"
                                        :icon="mdiDeleteOutline"
                                        @click="removeSubAccount(subAccount)"></v-btn>
                             </v-tab>
@@ -218,7 +224,8 @@ import { generateRandomUUID } from '@/lib/misc.ts';
 
 import {
     mdiPlus,
-    mdiDeleteOutline
+    mdiDeleteOutline,
+    mdiCallSplit
 } from '@mdi/js';
 
 interface AccountEditResponse {
@@ -399,6 +406,36 @@ function removeSubAccount(currentSubAccount: Account): void {
                 }
             }
         }
+    });
+}
+
+function detachSubAccount(currentSubAccount: Account): void {
+    confirmDialog.value?.open(tt('Detach from Group'), tt('Detach sub-account from group')).then(() => {
+        loading.value = true;
+
+        accountsStore.detachSubAccount({
+            account: currentSubAccount
+        }).then(() => {
+            loading.value = false;
+
+            for (const [subAccount, index] of itemAndIndex(subAccounts.value)) {
+                if (subAccount === currentSubAccount) {
+                    subAccounts.value.splice(index, 1);
+
+                    if (currentAccountIndex.value >= subAccounts.value.length) {
+                        currentAccountIndex.value = subAccounts.value.length - 1;
+                    }
+                }
+            }
+
+            snackbar.value?.showMessage(tt('Sub-account has been detached'));
+        }).catch(error => {
+            loading.value = false;
+
+            if (!error.processed) {
+                snackbar.value?.showError(error);
+            }
+        });
     });
 }
 

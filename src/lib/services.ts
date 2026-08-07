@@ -39,7 +39,11 @@ import type {
     AccountInfoResponse,
     AccountHideRequest,
     AccountMoveRequest,
-    AccountDeleteRequest
+    AccountDeleteRequest,
+    AccountConvertTypeRequest,
+    AccountsMergeToGroupRequest,
+    AccountMoveToGroupRequest,
+    SubAccountDetachRequest
 } from '@/models/account.ts';
 import type {
     AuthResponse,
@@ -521,6 +525,18 @@ export default {
     },
     deleteSubAccount: (req: AccountDeleteRequest): ApiResponsePromise<boolean> => {
         return axios.post<ApiResponse<boolean>>('v1/accounts/sub_account/delete.json', req);
+    },
+    convertAccountType: (req: AccountConvertTypeRequest): ApiResponsePromise<string> => {
+        return axios.post<ApiResponse<string>>('v1/accounts/convert-type.json', req);
+    },
+    mergeAccountsToGroup: (req: AccountsMergeToGroupRequest): ApiResponsePromise<string> => {
+        return axios.post<ApiResponse<string>>('v1/accounts/merge-to-group.json', req);
+    },
+    moveAccountsToGroup: (req: AccountMoveToGroupRequest): ApiResponsePromise<boolean> => {
+        return axios.post<ApiResponse<boolean>>('v1/accounts/move-to-group.json', req);
+    },
+    detachSubAccount: (req: SubAccountDetachRequest): ApiResponsePromise<boolean> => {
+        return axios.post<ApiResponse<boolean>>('v1/accounts/detach-sub-account.json', req);
     },
     getTransactions: (req: TransactionListByMaxTimeRequest): ApiResponsePromise<TransactionInfoPageWrapperResponse> => {
         const tagFilter = encodeURIComponent(req.tagFilter);

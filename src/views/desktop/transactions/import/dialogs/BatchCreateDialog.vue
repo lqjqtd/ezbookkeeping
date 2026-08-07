@@ -34,15 +34,29 @@
             </template>
 
             <template #content>
-                <v-list class="mx-2" density="comfortable" select-strategy="classic"
-                        :disabled="submitting" v-model:selected="selectedNames">
+                <div class="mx-4 mt-2 mb-1" v-if="type === 'account'">
+                    <v-select
+                        v-model="selectedAccountCategoryType"
+                        :items="accountCategoryItems"
+                        :label="tt('Account Category')"
+                        :disabled="submitting"
+                        density="comfortable"
+                        variant="outlined"
+                        item-title="title"
+                        item-value="value"
+                        hide-details></v-select>
+                </div>
+                <v-list class="mx-2" density="comfortable"
+                        :disabled="submitting">
                     <v-list-item class="mx-1 px-2 py-0"
-                                 :key="item.value" :value="item.name" :title="item.name"
+                                 :key="item.value || item.name"
+                                 :value="item.value || item.name"
+                                 :title="item.name"
                                  v-for="item in invalidItems">
-                        <template #prepend="{ isActive }">
+                        <template #prepend>
                             <v-list-item-action start>
-                                <v-checkbox-btn :model-value="isActive"
-                                                @update:model-value="updateSelectedNames(item.name, $event)"></v-checkbox-btn>
+                                <v-checkbox-btn :model-value="isNameSelected(item.value || item.name)"
+                                                @update:model-value="updateSelectedNames(item.value || item.name, $event)"></v-checkbox-btn>
                             </v-list-item-action>
                         </template>
                     </v-list-item>
@@ -63,17 +77,24 @@ import { useI18n } from '@/locales/helpers.ts';
 
 import { useTransactionCategoriesStore } from '@/stores/transactionCategory.ts';
 import { useTransactionTagsStore } from '@/stores/transactionTag.ts';
+import { useAccountsStore } from '@/stores/account.ts';
+import { useUserStore } from '@/stores/user.ts';
 
 import { type NameValue, values } from '@/core/base.ts';
 import { CategoryType } from '@/core/category.ts';
+import { AccountCategory } from '@/core/account.ts';
 import { AUTOMATICALLY_CREATED_CATEGORY_ICON_ID } from '@/consts/icon.ts';
 import { DEFAULT_CATEGORY_COLOR } from '@/consts/color.ts';
 import { DEFAULT_TAG_GROUP_ID } from '@/consts/tag.ts';
 
 import { type TransactionCategoryCreateRequest, type TransactionCategoryCreateWithSubCategories, TransactionCategory } from '@/models/transaction_category.ts';
 import { type TransactionTagCreateRequest, TransactionTag } from '@/models/transaction_tag.ts';
+import { Account } from '@/models/account.ts';
 
 import { isDefined, arrayItemToObjectField } from '@/lib/common.ts';
+import { generateRandomUUID } from '@/lib/misc.ts';
+
+import axios from 'axios';
 
 import {
     mdiSelectAll,
@@ -82,7 +103,7 @@ import {
     mdiDotsVertical
 } from '@mdi/js';
 
-export type BatchCreateDialogDataType = 'expenseCategory' | 'incomeCategory' | 'transferCategory' | 'tag';
+export type BatchCreateDialogDataType = 'expenseCategory' | 'incomeCategory' | 'transferCategory' | 'tag' | 'account';
 
 type SnackBarType = InstanceType<typeof SnackBar>;
 
@@ -94,6 +115,8 @@ const { tt } = useI18n();
 
 const transactionCategoriesStore = useTransactionCategoriesStore();
 const transactionTagsStore = useTransactionTagsStore();
+const accountsStore = useAccountsStore();
+const userStore = useUserStore();
 
 const snackbar = useTemplateRef<SnackBarType>('snackbar');
 
@@ -105,6 +128,15 @@ const submitting = ref<boolean>(false);
 const type = ref<BatchCreateDialogDataType | ''>('');
 const invalidItems = ref<NameValue[] | undefined>([]);
 const selectedNames = ref<string[]>([]);
+const selectedAccountCategoryType = ref<number>(AccountCategory.Default.type);
+const itemCurrencies = ref<Record<string, string> | undefined>(undefined);
+
+const accountCategoryItems = computed(() => {
+    return AccountCategory.values().map(category => ({
+        title: tt(category.name),
+        value: category.type
+    }));
+});
 
 const title = computed<string>(() => {
     if (type.value === 'expenseCategory') {
@@ -115,10 +147,16 @@ const title = computed<string>(() => {
         return tt('Create Nonexistent Transfer Categories');
     } else if (type.value === 'tag') {
         return tt('Create Nonexistent Transaction Tags');
+    } else if (type.value === 'account') {
+        return tt('Create Nonexistent Accounts');
     }
 
     return '';
 });
+
+function isNameSelected(value: string): boolean {
+    return selectedNames.value.includes(value);
+}
 
 function updateSelectedNames(value: string, selected: boolean | null): void {
     const newSelectedNames: string[] = [];
@@ -194,10 +232,12 @@ function buildBatchCreateTagResponse(createdTags: TransactionTag[]): BatchCreate
     return response;
 }
 
-function open(options: { type: BatchCreateDialogDataType, invalidItems?: NameValue[] }): Promise<BatchCreateDialogResponse> {
+function open(options: { type: BatchCreateDialogDataType, invalidItems?: NameValue[], itemCurrencies?: Record<string, string> }): Promise<BatchCreateDialogResponse> {
     type.value = options.type;
     invalidItems.value = options.invalidItems;
+    itemCurrencies.value = options.itemCurrencies;
     selectedNames.value = [];
+    selectedAccountCategoryType.value = AccountCategory.Default.type;
 
     showState.value = true;
 
@@ -208,7 +248,7 @@ function open(options: { type: BatchCreateDialogDataType, invalidItems?: NameVal
 }
 
 function selectAllItems(): void {
-    selectedNames.value = (invalidItems.value || []).map(item => item.name);
+    selectedNames.value = (invalidItems.value || []).map(item => item.value || item.name);
 }
 
 function selectNoneItems(): void {
@@ -220,8 +260,9 @@ function selectInvertItems(): void {
     selectedNames.value = [];
 
     for (const item of (invalidItems.value || [])) {
-        if (!currentSelectedNames[item.name]) {
-            selectedNames.value.push(item.name);
+        const key = item.value || item.name;
+        if (!currentSelectedNames[key]) {
+            selectedNames.value.push(key);
         }
     }
 }
@@ -310,6 +351,100 @@ function confirm(): void {
                     snackbar.value?.showError(error);
                 }
             });
+        }).catch(error => {
+            submitting.value = false;
+
+            if (!error.processed) {
+                snackbar.value?.showError(error);
+            }
+        });
+    } else if (type.value === 'account') {
+        submitting.value = true;
+
+        const accountCategory = AccountCategory.valueOf(selectedAccountCategoryType.value) ?? AccountCategory.Default;
+        const selectedSet: Record<string, boolean> = arrayItemToObjectField(selectedNames.value, true);
+        const sourceTargetMap: Record<string, string> = {};
+        const accountsToCreate: { originalName: string, currency: string }[] = [];
+
+        for (const item of (invalidItems.value || [])) {
+            const selectedKey = item.value || item.name;
+            if (!selectedSet[selectedKey] || !item.value) {
+                continue;
+            }
+
+            const currency = (itemCurrencies.value && itemCurrencies.value[item.value]) || userStore.currentUserDefaultCurrency;
+            accountsToCreate.push({ originalName: item.value, currency: currency });
+        }
+
+        const createAccountsSequentially = async (): Promise<Account[]> => {
+            const createdAccounts: Account[] = [];
+
+            for (const item of accountsToCreate) {
+                const currentUnixTime = Math.floor(Date.now() / 1000);
+                const clientSessionId = generateRandomUUID();
+                const categoryId = accountCategory.type;
+                const iconStr = String(accountCategory.defaultAccountIconId || 1);
+
+                // Create as Single Account (type=1), no parent group wrapper
+                const requestBody = {
+                    name: item.originalName,
+                    category: categoryId,
+                    type: 1, // SINGLE_ACCOUNT
+                    icon: iconStr,
+                    color: '000000',
+                    currency: item.currency,
+                    balance: '0',
+                    balanceTime: currentUnixTime,
+                    comment: '',
+                    creditCardStatementDate: 0,
+                    clientSessionId: clientSessionId
+                };
+
+                // eslint-disable-next-line no-console
+                console.log('[BatchCreateDialog] addAccount request (Single Account):', JSON.stringify(requestBody, null, 2));
+
+                try {
+                    const response = await axios.post('v1/accounts/add.json', requestBody);
+                    const data = response.data;
+
+                    // eslint-disable-next-line no-console
+                    console.log('[BatchCreateDialog] addAccount response:', JSON.stringify(data, null, 2));
+
+                    if (!data || !data.success || !data.result) {
+                        throw { message: 'Unable to add account', error: data?.error, processed: true };
+                    }
+
+                    // Result is the single account directly
+                    const actualAccount = Account.of(data.result);
+                    createdAccounts.push(actualAccount);
+                } catch (err: any) {
+                    // eslint-disable-next-line no-console
+                    console.log('[BatchCreateDialog] addAccount error:', JSON.stringify(err?.response?.data || err?.error || err?.message || err, null, 2));
+
+                    if (err?.response?.data) {
+                        throw { error: err.response.data, processed: true };
+                    }
+
+                    throw err;
+                }
+            }
+
+            return createdAccounts;
+        };
+
+        createAccountsSequentially().then(async createdAccounts => {
+            for (const newAccount of createdAccounts) {
+                sourceTargetMap[newAccount.name] = newAccount.id;
+            }
+
+            if (createdAccounts.length > 0) {
+                await accountsStore.loadAllAccounts({ force: true });
+            }
+
+            submitting.value = false;
+            showState.value = false;
+
+            resolveFunc?.({ sourceTargetMap: sourceTargetMap });
         }).catch(error => {
             submitting.value = false;
 

@@ -1115,6 +1115,136 @@ export const useAccountsStore = defineStore('accounts', () => {
         });
     }
 
+    function convertAccountType({ account, targetType, keepNameFrom }: { account: Account, targetType: number, keepNameFrom?: 'parent' | 'sub' }): Promise<string> {
+        return new Promise((resolve, reject) => {
+            services.convertAccountType({
+                id: account.id,
+                targetType: targetType,
+                keepNameFrom: keepNameFrom
+            }).then(async response => {
+                const data = response.data;
+
+                if (!data || !data.success) {
+                    reject({ message: 'Unable to convert account type' });
+                    return;
+                }
+
+                // Reload list because parent/sub hierarchy has changed
+                await loadAllAccounts({ force: true });
+
+                resolve(data.result ?? '');
+            }).catch(error => {
+                logger.error('failed to convert account type', error);
+
+                if (error.response && error.response.data && error.response.data.errorMessage) {
+                    reject({ error: error.response.data });
+                } else if (!error.processed) {
+                    reject({ message: 'Unable to convert account type' });
+                } else {
+                    reject(error);
+                }
+            });
+        });
+    }
+
+    function mergeAccountsToGroup({ sourceAccountIds, newGroupName, newGroupIcon, newGroupColor, category }: {
+        sourceAccountIds: string[],
+        newGroupName: string,
+        newGroupIcon?: string,
+        newGroupColor?: string,
+        category?: number
+    }): Promise<string> {
+        return new Promise((resolve, reject) => {
+            services.mergeAccountsToGroup({
+                sourceAccountIds,
+                newGroupName,
+                newGroupIcon,
+                newGroupColor,
+                category
+            }).then(async response => {
+                const data = response.data;
+
+                if (!data || !data.success) {
+                    reject({ message: 'Unable to merge accounts' });
+                    return;
+                }
+
+                await loadAllAccounts({ force: true });
+
+                resolve(data.result ?? '');
+            }).catch(error => {
+                logger.error('failed to merge accounts', error);
+
+                if (error.response && error.response.data && error.response.data.errorMessage) {
+                    reject({ error: error.response.data });
+                } else if (!error.processed) {
+                    reject({ message: 'Unable to merge accounts' });
+                } else {
+                    reject(error);
+                }
+            });
+        });
+    }
+
+    function moveAccountsToGroup({ sourceAccountIds, targetGroupId }: { sourceAccountIds: string[], targetGroupId: string }): Promise<boolean> {
+        return new Promise((resolve, reject) => {
+            services.moveAccountsToGroup({
+                sourceAccountIds,
+                targetGroupId
+            }).then(async response => {
+                const data = response.data;
+
+                if (!data || !data.success) {
+                    reject({ message: 'Unable to move to group' });
+                    return;
+                }
+
+                await loadAllAccounts({ force: true });
+
+                resolve(data.result ?? false);
+            }).catch(error => {
+                logger.error('failed to move accounts to group', error);
+
+                if (error.response && error.response.data && error.response.data.errorMessage) {
+                    reject({ error: error.response.data });
+                } else if (!error.processed) {
+                    reject({ message: 'Unable to move to group' });
+                } else {
+                    reject(error);
+                }
+            });
+        });
+    }
+
+    function detachSubAccount({ account }: { account: Account }): Promise<boolean> {
+        return new Promise((resolve, reject) => {
+            services.detachSubAccount({
+                id: account.id
+            }).then(async response => {
+                const data = response.data;
+
+                if (!data || !data.success) {
+                    reject({ message: 'Unable to detach sub-account' });
+                    return;
+                }
+
+                await loadAllAccounts({ force: true });
+
+                resolve(data.result ?? false);
+            }).catch(error => {
+                logger.error('failed to detach sub-account', error);
+
+                if (error.response && error.response.data && error.response.data.errorMessage) {
+                    reject({ error: error.response.data });
+                } else if (!error.processed) {
+                    reject({ message: 'Unable to detach sub-account' });
+                } else {
+                    reject(error);
+                }
+            });
+        });
+    }
+
     return {
         // states
         allAccounts,
@@ -1150,6 +1280,10 @@ export const useAccountsStore = defineStore('accounts', () => {
         updateAccountDisplayOrders,
         hideAccount,
         deleteAccount,
-        deleteSubAccount
+        deleteSubAccount,
+        convertAccountType,
+        mergeAccountsToGroup,
+        moveAccountsToGroup,
+        detachSubAccount
     }
 });

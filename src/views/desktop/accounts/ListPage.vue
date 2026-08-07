@@ -58,6 +58,34 @@
                                             <span>{{ tt('Account List') }}</span>
                                             <v-btn class="ms-3" color="default" variant="outlined"
                                                    :disabled="loading" @click="add">{{ tt('Add') }}</v-btn>
+                                            <v-btn v-if="!multiSelectMode" class="ms-2" color="default" variant="text"
+                                                   :disabled="loading || activeAccountCategoryVisibleAccountCount < 2"
+                                                   :prepend-icon="mdiSelectMultiple"
+                                                   @click="enterMultiSelect">
+                                                {{ tt('Multi-select to merge') }}
+                                            </v-btn>
+                                            <template v-else>
+                                                <v-btn class="ms-2" color="secondary" variant="tonal"
+                                                       :disabled="loading"
+                                                       @click="exitMultiSelect">
+                                                    <v-icon :icon="mdiClose" start />
+                                                    {{ tt('Exit multi-select') }}
+                                                </v-btn>
+                                                <v-chip class="ms-2" color="primary" variant="tonal">
+                                                    {{ tt('Selected {count} accounts', { count: selectedIdsForMerge.size }) }}
+                                                </v-chip>
+                                                <v-btn class="ms-2" color="default" variant="text"
+                                                       :disabled="loading"
+                                                       @click="toggleSelectAllVisible">
+                                                    {{ tt('Select/Deselect all') }}
+                                                </v-btn>
+                                                <v-btn class="ms-2" color="primary" variant="elevated"
+                                                       :disabled="loading || selectedIdsForMerge.size < 2"
+                                                       :prepend-icon="mdiMerge"
+                                                       @click="openMergeDialogFromSelected">
+                                                    {{ tt('Merge into New Group') }}
+                                                </v-btn>
+                                            </template>
                                             <v-btn class="ms-3" color="primary" variant="tonal"
                                                    :disabled="loading" @click="saveSortResult"
                                                    v-if="displayOrderModified">{{ tt('Save Display Order') }}</v-btn>
@@ -150,16 +178,27 @@
                                                 item-key="id"
                                                 handle=".drag-handle"
                                                 ghost-class="dragging-item"
-                                                :disabled="activeAccountCategoryVisibleAccountCount <= 1"
+                                                :disabled="multiSelectMode || activeAccountCategoryVisibleAccountCount <= 1"
                                                 :list="allCategorizedAccountsMap[activeAccountCategory.type]!.accounts"
                                                 v-if="activeAccountCategory && allCategorizedAccountsMap[activeAccountCategory.type] && allCategorizedAccountsMap[activeAccountCategory.type]!.accounts && allCategorizedAccountsMap[activeAccountCategory.type]!.accounts.length"
                                                 @change="onMove"
                                             >
                                                 <template #item="{ element }">
                                                     <div class="list-group-item">
-                                                        <v-card border class="card-title-with-bg account-card mb-8 h-auto" v-if="showHidden || !element.hidden">
+                                                        <v-card border class="card-title-with-bg account-card mb-8 h-auto"
+                                                                :class="{ 'selected-card': selectedIdsForMerge.has(element.id) }"
+                                                                v-if="showHidden || !element.hidden">
                                                             <template #title>
                                                                 <div class="account-title d-flex align-baseline">
+                                                                    <v-checkbox
+                                                                        v-if="multiSelectMode"
+                                                                        density="compact"
+                                                                        :model-value="selectedIdsForMerge.has(element.id)"
+                                                                        hide-details
+                                                                        class="me-2"
+                                                                        @click.stop="toggleSelectAccount(element.id)"
+                                                                        @update:model-value="toggleSelectAccount(element.id)"
+                                                                    />
                                                                     <ItemIcon size="1.5rem" icon-type="account" :icon-id="element.icon"
                                                                               :color="element.color" :hidden-status="element.hidden" />
                                                                     <span class="account-name text-truncate ms-2">{{ element.name }}</span>
@@ -168,9 +207,9 @@
                                                                     </small>
                                                                     <v-spacer/>
                                                                     <span class="align-self-center">
-                                                                        <v-icon :class="!loading && activeAccountCategoryVisibleAccountCount > 1 ? 'drag-handle' : 'disabled'"
+                                                                        <v-icon :class="(!loading && !multiSelectMode && activeAccountCategoryVisibleAccountCount > 1) ? 'drag-handle' : 'disabled'"
                                                                                 :icon="mdiDrag"/>
-                                                                        <v-tooltip activator="parent" v-if="!loading && activeAccountCategoryVisibleAccountCount > 1">{{ tt('Drag to Reorder') }}</v-tooltip>
+                                                                        <v-tooltip activator="parent" v-if="!loading && !multiSelectMode && activeAccountCategoryVisibleAccountCount > 1">{{ tt('Drag to Reorder') }}</v-tooltip>
                                                                     </span>
                                                                 </div>
 
@@ -251,11 +290,27 @@
                                                                     </v-btn>
                                                                     <v-btn class="px-2 ms-1" density="comfortable" color="default" variant="text"
                                                                            :class="{ 'd-none': loading, 'hover-display': !loading }"
-                                                                           :disabled="loading" :prepend-icon="mdiDotsHorizontalCircleOutline"
-                                                                           v-if="element.type === AccountType.SingleAccount.type || element.getSubAccount(activeSubAccount[element.id])">
+                                                                           :disabled="loading" :prepend-icon="mdiDotsHorizontalCircleOutline">
                                                                         {{ tt('More') }}
                                                                         <v-menu activator="parent" :open-on-hover="true">
                                                                             <v-list>
+                                                                                <v-list-item class="text-sm" density="compact"
+                                                                                             :title="tt('Detach from Group')"
+                                                                                             :prepend-icon="mdiCallSplit"
+                                                                                             v-if="activeSubAccount[element.id] && element.getSubAccount(activeSubAccount[element.id])"
+                                                                                             @click="detachFromGroup(element)"></v-list-item>
+                                                                                <v-divider class="my-2" v-if="activeSubAccount[element.id]" />
+                                                                                <v-list-item class="text-sm" density="compact"
+                                                                                             :title="tt('Upgrade to Group')"
+                                                                                             :prepend-icon="mdiArrowUpBoldBoxOutline"
+                                                                                             v-if="!activeSubAccount[element.id] && element.type === AccountType.SingleAccount.type"
+                                                                                             @click="convertAccountType(element, AccountType.MultiSubAccounts.type)"></v-list-item>
+                                                                                <v-list-item class="text-sm" density="compact"
+                                                                                             :title="tt('Downgrade to Single Account')"
+                                                                                             :prepend-icon="mdiArrowDownBoldBoxOutline"
+                                                                                             v-if="!activeSubAccount[element.id] && element.type === AccountType.MultiSubAccounts.type && element.subAccounts && element.subAccounts.length === 1"
+                                                                                             @click="convertAccountType(element, AccountType.SingleAccount.type)"></v-list-item>
+                                                                                <v-divider class="my-2" v-if="!activeSubAccount[element.id]" />
                                                                                 <v-list-item class="text-sm" density="compact"
                                                                                              :title="tt('Mark as Reconciled')"
                                                                                              :prepend-icon="mdiReceiptTextCheckOutline"
@@ -308,6 +363,8 @@
                                      @error="onShowDateRangeError" />
     <move-all-transactions-dialog ref="moveAllTransactionsDialog" />
     <clear-all-transactions-dialog ref="clearAllTransactionsDialog" />
+    <convert-type-confirm-dialog ref="convertTypeDialog" />
+    <merge-accounts-dialog ref="mergeAccountsDialog" />
 
     <date-range-selection-dialog :title="tt('Custom Date Range')"
                                  v-model:show="showCustomDateRangeDialog"
@@ -325,6 +382,8 @@ import EditDialog from './list/dialogs/EditDialog.vue';
 import ReconciliationStatementDialog from './list/dialogs/ReconciliationStatementDialog.vue';
 import MoveAllTransactionsDialog from '@/views/desktop/accounts/list/dialogs/MoveAllTransactionsDialog.vue';
 import ClearAllTransactionsDialog from '@/views/desktop/accounts/list/dialogs/ClearAllTransactionsDialog.vue';
+import ConvertTypeConfirmDialog from '@/views/desktop/accounts/list/dialogs/ConvertTypeConfirmDialog.vue';
+import MergeAccountsDialog from '@/views/desktop/accounts/list/dialogs/MergeAccountsDialog.vue';
 import AccountFilterSettingsDialog from '@/views/desktop/common/dialogs/AccountFilterSettingsDialog.vue';
 
 import { ref, computed, useTemplateRef, watch } from 'vue';
@@ -366,7 +425,13 @@ import {
     mdiListBoxOutline,
     mdiInvoiceListOutline,
     mdiDrag,
-    mdiDotsVertical
+    mdiDotsVertical,
+    mdiArrowUpBoldBoxOutline,
+    mdiArrowDownBoldBoxOutline,
+    mdiSelectMultiple,
+    mdiMerge,
+    mdiClose,
+    mdiCallSplit
 } from '@mdi/js';
 
 type ConfirmDialogType = InstanceType<typeof ConfirmDialog>;
@@ -375,6 +440,8 @@ type EditDialogType = InstanceType<typeof EditDialog>;
 type ReconciliationStatementDialogType = InstanceType<typeof ReconciliationStatementDialog>;
 type MoveAllTransactionsDialogType = InstanceType<typeof MoveAllTransactionsDialog>;
 type ClearAllTransactionsDialogType = InstanceType<typeof ClearAllTransactionsDialog>;
+type ConvertTypeConfirmDialogType = InstanceType<typeof ConvertTypeConfirmDialog>;
+type MergeAccountsDialogType = InstanceType<typeof MergeAccountsDialog>;
 
 const display = useDisplay();
 
@@ -410,6 +477,8 @@ const editDialog = useTemplateRef<EditDialogType>('editDialog');
 const reconciliationStatementDialog = useTemplateRef<ReconciliationStatementDialogType>('reconciliationStatementDialog');
 const moveAllTransactionsDialog = useTemplateRef<MoveAllTransactionsDialogType>('moveAllTransactionsDialog');
 const clearAllTransactionsDialog = useTemplateRef<ClearAllTransactionsDialogType>('clearAllTransactionsDialog');
+const convertTypeDialog = useTemplateRef<ConvertTypeConfirmDialogType>('convertTypeDialog');
+const mergeAccountsDialog = useTemplateRef<MergeAccountsDialogType>('mergeAccountsDialog');
 
 const activeAccountCategoryType = ref<number>(defaultAccountCategory.value.type);
 const activeTab = ref<string>('accountPage');
@@ -419,6 +488,9 @@ const alwaysShowNav = ref<boolean>(display.mdAndUp.value);
 const showNav = ref<boolean>(display.mdAndUp.value);
 const showAccountsIncludedInTotalDialog = ref<boolean>(false);
 const showCustomDateRangeDialog = ref<boolean>(false);
+
+const multiSelectMode = ref<boolean>(false);
+const selectedIdsForMerge = ref<Set<string>>(new Set());
 
 const hideAccountCategoriesWithoutAccounts = computed<boolean>(() => settingsStore.appSettings.hideCategoriesWithoutAccounts);
 const hasAnyVisibleAccount = computed<boolean>(() => accountsStore.allVisibleAccountsCount > 0);
@@ -508,6 +580,54 @@ function accountReconciliationStatementDateRanges(account: Account): LocalizedDa
     });
 }
 
+function enterMultiSelect(): void {
+    multiSelectMode.value = true;
+    selectedIdsForMerge.value = new Set();
+}
+
+function exitMultiSelect(): void {
+    multiSelectMode.value = false;
+    selectedIdsForMerge.value = new Set();
+}
+
+function toggleSelectAccount(id: string): void {
+    const next = new Set(selectedIdsForMerge.value);
+    if (next.has(id)) {
+        next.delete(id);
+    } else {
+        next.add(id);
+    }
+    selectedIdsForMerge.value = next;
+}
+
+function toggleSelectAllVisible(): void {
+    if (!activeAccountCategory.value) return;
+    const catAccounts = allCategorizedAccountsMap.value[activeAccountCategory.value.type]?.accounts ?? [];
+    const visible = catAccounts.filter(a => showHidden.value || !a.hidden).map(a => a.id);
+    const selectedNow = selectedIdsForMerge.value;
+    const allSelected = visible.length > 0 && visible.every(id => selectedNow.has(id));
+    const next = new Set(selectedNow);
+    if (allSelected) {
+        for (const id of visible) next.delete(id);
+    } else {
+        for (const id of visible) next.add(id);
+    }
+    selectedIdsForMerge.value = next;
+}
+
+function openMergeDialogFromSelected(): void {
+    if (!activeAccountCategory.value) return;
+    const catAccounts = allCategorizedAccountsMap.value[activeAccountCategory.value.type]?.accounts ?? [];
+    const picked: Account[] = catAccounts.filter(a => selectedIdsForMerge.value.has(a.id));
+    if (picked.length < 2) return;
+
+    mergeAccountsDialog.value?.open(picked).then(() => {
+        exitMultiSelect();
+    }).catch(error => {
+        if (error) snackbar.value?.showError(error);
+    });
+}
+
 function add(): void {
     editDialog.value?.open({
         category: activeAccountCategoryType.value
@@ -538,6 +658,47 @@ function edit(account: Account): void {
         if (error) {
             snackbar.value?.showError(error);
         }
+    });
+}
+
+function convertAccountType(account: Account, targetType: number): void {
+    convertTypeDialog.value?.open(account, targetType).then(() => {
+        if (accountsStore.accountListStateInvalid && !loading.value) {
+            reload(false);
+        }
+    }).catch(error => {
+        if (error && !error.processed) {
+            snackbar.value?.showError(error);
+        }
+    });
+}
+
+function detachFromGroup(account: Account): void {
+    const subAccount: Account | null = account.getSubAccount(activeSubAccount.value[account.id]);
+
+    if (!subAccount) {
+        snackbar.value?.showMessage('Unable to find this sub-account');
+        return;
+    }
+
+    confirmDialog.value?.open(tt('Detach from Group'), tt('Detach sub-account from group')).then(() => {
+        loading.value = true;
+
+        accountsStore.detachSubAccount({
+            account: subAccount
+        }).then(() => {
+            activeSubAccount.value[account.id] = '';
+            loading.value = false;
+            snackbar.value?.showMessage(tt('Sub-account has been detached'));
+        }).catch(error => {
+            loading.value = false;
+
+            if (!error.processed) {
+                snackbar.value?.showError(error);
+            }
+        });
+    }).catch(() => {
+        // user cancelled
     });
 }
 
@@ -797,6 +958,11 @@ reload(false);
 .account-card > .v-card-item {
     padding-top: 0.875rem;
     padding-bottom: 0.875rem;
+}
+
+.account-card.selected-card {
+    border-color: var(--v-theme-primary) !important;
+    box-shadow: 0 0 0 1px var(--v-theme-primary) inset;
 }
 
 .account-card .account-title {

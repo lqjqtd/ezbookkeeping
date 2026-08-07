@@ -816,6 +816,126 @@ func (a *AccountsApi) SubAccountDeleteHandler(c *core.WebContext) (any, *errs.Er
 	return true, nil
 }
 
+// AccountConvertTypeHandler converts account type (single account <-> group with exactly one sub account)
+func (a *AccountsApi) AccountConvertTypeHandler(c *core.WebContext) (any, *errs.Error) {
+	var convertReq models.AccountConvertTypeRequest
+	err := c.ShouldBindJSON(&convertReq)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountConvertTypeHandler] parse request failed, because %s", err.Error())
+		return nil, errs.NewIncompleteOrIncorrectSubmissionError(err)
+	}
+
+	if convertReq.TargetType != models.ACCOUNT_TYPE_SINGLE_ACCOUNT && convertReq.TargetType != models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+		log.Warnf(c, "[accounts.AccountConvertTypeHandler] invalid target type %d", convertReq.TargetType)
+		return nil, errs.ErrAccountTypeInvalid
+	}
+
+	uid := c.GetCurrentUid()
+	var resultId int64
+
+	if convertReq.TargetType == models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+		resultId, err = a.accounts.ConvertSingleAccountToGroup(c, uid, convertReq.Id, 0, "")
+	} else {
+		resultId, err = a.accounts.ConvertGroupWithOneSubToSingleAccount(c, uid, convertReq.Id, convertReq.KeepNameFrom)
+	}
+
+	if err != nil {
+		log.Errorf(c, "[accounts.AccountConvertTypeHandler] failed to convert account \"id:%d\" to type %d for user \"uid:%d\", because %s", convertReq.Id, convertReq.TargetType, uid, err.Error())
+		return nil, errs.Or(err, errs.ErrOperationFailed)
+	}
+
+	log.Infof(c, "[accounts.AccountConvertTypeHandler] user \"uid:%d\" has converted account \"id:%d\" to type %d successfully (result id:%d)", uid, convertReq.Id, convertReq.TargetType, resultId)
+	return resultId, nil
+}
+
+// AccountsMergeToGroupHandler merges multiple accounts into a new group
+func (a *AccountsApi) AccountsMergeToGroupHandler(c *core.WebContext) (any, *errs.Error) {
+	var mergeReq models.AccountsMergeToGroupRequest
+	err := c.ShouldBindJSON(&mergeReq)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountsMergeToGroupHandler] parse request failed, because %s", err.Error())
+		return nil, errs.NewIncompleteOrIncorrectSubmissionError(err)
+	}
+
+	sourceAccountIds, err := utils.StringArrayToInt64Array(mergeReq.SourceAccountIds)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountsMergeToGroupHandler] parse source account ids failed, because %s", err.Error())
+		return nil, errs.ErrAccountIdInvalid
+	}
+
+	uid := c.GetCurrentUid()
+	newGroupId, err := a.accounts.MergeAccountsToNewGroup(c, uid, sourceAccountIds, mergeReq.NewGroupName, mergeReq.NewGroupIcon, mergeReq.NewGroupColor, mergeReq.Category)
+
+	if err != nil {
+		log.Errorf(c, "[accounts.AccountsMergeToGroupHandler] failed to merge %d accounts for user \"uid:%d\", because %s", len(sourceAccountIds), uid, err.Error())
+		return nil, errs.Or(err, errs.ErrOperationFailed)
+	}
+
+	log.Infof(c, "[accounts.AccountsMergeToGroupHandler] user \"uid:%d\" has merged %d accounts into new group \"id:%d\" successfully", uid, len(sourceAccountIds), newGroupId)
+	return newGroupId, nil
+}
+
+// AccountMoveToGroupHandler moves single accounts into an existing group
+func (a *AccountsApi) AccountMoveToGroupHandler(c *core.WebContext) (any, *errs.Error) {
+	var moveReq models.AccountMoveToGroupRequest
+	err := c.ShouldBindJSON(&moveReq)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountMoveToGroupHandler] parse request failed, because %s", err.Error())
+		return nil, errs.NewIncompleteOrIncorrectSubmissionError(err)
+	}
+
+	sourceAccountIds, err := utils.StringArrayToInt64Array(moveReq.SourceAccountIds)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountMoveToGroupHandler] parse source account ids failed, because %s", err.Error())
+		return nil, errs.ErrAccountIdInvalid
+	}
+
+	uid := c.GetCurrentUid()
+	err = a.accounts.MoveAccountsToExistingGroup(c, uid, sourceAccountIds, moveReq.TargetGroupId)
+
+	if err != nil {
+		log.Errorf(c, "[accounts.AccountMoveToGroupHandler] failed to move %d accounts to group \"id:%d\" for user \"uid:%d\", because %s", len(sourceAccountIds), moveReq.TargetGroupId, uid, err.Error())
+		return nil, errs.Or(err, errs.ErrOperationFailed)
+	}
+
+	log.Infof(c, "[accounts.AccountMoveToGroupHandler] user \"uid:%d\" has moved %d accounts into group \"id:%d\" successfully", uid, len(sourceAccountIds), moveReq.TargetGroupId)
+	return true, nil
+}
+
+// AccountDetachSubAccountHandler detaches a sub-account from its parent group, promoting it to a top-level single account
+func (a *AccountsApi) AccountDetachSubAccountHandler(c *core.WebContext) (any, *errs.Error) {
+	var detachReq models.SubAccountDetachRequest
+	err := c.ShouldBindJSON(&detachReq)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountDetachSubAccountHandler] parse request failed, because %s", err.Error())
+		return nil, errs.NewIncompleteOrIncorrectSubmissionError(err)
+	}
+
+	subAccountId, err := utils.StringToInt64(detachReq.Id)
+
+	if err != nil {
+		log.Warnf(c, "[accounts.AccountDetachSubAccountHandler] invalid account id %s", detachReq.Id)
+		return nil, errs.ErrAccountIdInvalid
+	}
+
+	uid := c.GetCurrentUid()
+	err = a.accounts.DetachSubAccountFromGroup(c, uid, subAccountId)
+
+	if err != nil {
+		log.Errorf(c, "[accounts.AccountDetachSubAccountHandler] failed to detach sub-account \"id:%s\" for user \"uid:%d\", because %s", detachReq.Id, uid, err.Error())
+		return nil, errs.Or(err, errs.ErrOperationFailed)
+	}
+
+	log.Infof(c, "[accounts.AccountDetachSubAccountHandler] user \"uid:%d\" has detached sub-account \"id:%s\" successfully", uid, detachReq.Id)
+	return true, nil
+}
+
 func (a *AccountsApi) createNewAccountModel(uid int64, accountCreateReq *models.AccountCreateRequest, balance int64, isSubAccount bool, order int32) *models.Account {
 	accountExtend := &models.AccountExtend{}
 

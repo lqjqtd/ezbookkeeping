@@ -170,6 +170,33 @@ type AccountDeleteRequest struct {
 	Id int64 `json:"id,string" binding:"required,min=1"`
 }
 
+// AccountConvertTypeRequest represents parameters of converting account type request (single <-> group-with-one-sub)
+type AccountConvertTypeRequest struct {
+	Id             int64       `json:"id,string" binding:"required,min=1"`
+	TargetType     AccountType `json:"targetType" binding:"required"`
+	KeepNameFrom   string      `json:"keepNameFrom" binding:"omitempty,oneof=parent sub"` // only used when group->single
+}
+
+// AccountsMergeToGroupRequest represents parameters of merging multiple accounts into a new group request
+type AccountsMergeToGroupRequest struct {
+	SourceAccountIds []string        `json:"sourceAccountIds" binding:"required,min=2"`
+	NewGroupName     string          `json:"newGroupName" binding:"required,notBlank,max=64"`
+	NewGroupIcon     int64           `json:"newGroupIcon,string" binding:"omitempty,min=1"`
+	NewGroupColor    string          `json:"newGroupColor" binding:"omitempty,len=6,validHexRGBColor"`
+	Category         AccountCategory `json:"category" binding:"omitempty"`
+}
+
+// AccountMoveToGroupRequest represents parameters of moving accounts into an existing group request
+type AccountMoveToGroupRequest struct {
+	SourceAccountIds []string `json:"sourceAccountIds" binding:"required,min=1"`
+	TargetGroupId    int64    `json:"targetGroupId,string" binding:"required,min=1"`
+}
+
+// SubAccountDetachRequest represents parameters of detaching a sub-account out of its parent group
+type SubAccountDetachRequest struct {
+	Id string `json:"id" binding:"required,min=1"`
+}
+
 // AccountInfoResponse represents a view-object of account
 type AccountInfoResponse struct {
 	Id                      int64                    `json:"id,string"`

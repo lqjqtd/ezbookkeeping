@@ -695,6 +695,29 @@ export interface AccountDeleteRequest {
     readonly id: string;
 }
 
+export interface AccountConvertTypeRequest {
+    readonly id: string;
+    readonly targetType: number;
+    readonly keepNameFrom?: 'parent' | 'sub';
+}
+
+export interface AccountsMergeToGroupRequest {
+    readonly sourceAccountIds: string[];
+    readonly newGroupName: string;
+    readonly newGroupIcon?: string;
+    readonly newGroupColor?: string;
+    readonly category?: number;
+}
+
+export interface AccountMoveToGroupRequest {
+    readonly sourceAccountIds: string[];
+    readonly targetGroupId: string;
+}
+
+export interface SubAccountDetachRequest {
+    readonly id: string;
+}
+
 export interface AccountBalance {
     readonly balance: BigDecimal;
     readonly isAsset: boolean;

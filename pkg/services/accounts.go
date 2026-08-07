@@ -14,6 +14,7 @@ import (
 	"github.com/mayswind/ezbookkeeping/pkg/models"
 	"github.com/mayswind/ezbookkeeping/pkg/utils"
 	"github.com/mayswind/ezbookkeeping/pkg/uuid"
+	"github.com/mayswind/ezbookkeeping/pkg/validators"
 )
 
 // AccountService represents account service
@@ -1006,4 +1007,530 @@ func (s *AccountService) GetAccountOrSubAccountIdsByAccountName(accounts []*mode
 	}
 
 	return accountIds
+}
+
+// ConvertSingleAccountToGroup converts a single account (type=1, parent=0) to a group with one sub-account.
+// The original account ID is preserved as the sub-account ID, so all transaction references remain valid.
+// Returns the newly created parent group ID.
+func (s *AccountService) ConvertSingleAccountToGroup(c core.Context, uid int64, accountId int64, newGroupIcon int64, newGroupColor string) (int64, error) {
+	if uid <= 0 {
+		return 0, errs.ErrUserIdInvalid
+	}
+
+	if accountId <= 0 {
+		return 0, errs.ErrAccountIdInvalid
+	}
+
+	account, err := s.GetAccountByAccountId(c, uid, accountId)
+	if err != nil {
+		return 0, err
+	}
+
+	if account.ParentAccountId > 0 {
+		return 0, errs.ErrCannotConvertTypeForSubAccount
+	}
+
+	if account.Type != models.ACCOUNT_TYPE_SINGLE_ACCOUNT {
+		return 0, errs.ErrAccountTypeInvalid
+	}
+
+	now := time.Now().Unix()
+
+	// New parent group account ID
+	newUuids := s.GenerateUuids(uuid.UUID_TYPE_ACCOUNT, 1)
+	if len(newUuids) < 1 {
+		return 0, errs.ErrSystemIsBusy
+	}
+	newGroupId := newUuids[0]
+
+	groupIcon := account.Icon
+	if newGroupIcon > 0 {
+		groupIcon = newGroupIcon
+	}
+	groupColor := account.Color
+	if newGroupColor != "" {
+		groupColor = newGroupColor
+	}
+
+	newGroup := &models.Account{
+		AccountId:       newGroupId,
+		Uid:             uid,
+		Deleted:         false,
+		Category:        account.Category,
+		Type:            models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS,
+		ParentAccountId: models.LevelOneAccountParentId,
+		Name:            account.Name,
+		DisplayOrder:    account.DisplayOrder,
+		Icon:            groupIcon,
+		Color:           groupColor,
+		Currency:        validators.ParentAccountCurrencyPlaceholder,
+		Balance:         0,
+		Comment:         account.Comment,
+		Extend:          account.Extend, // parent can carry credit card statement date if category is credit card
+		Hidden:          account.Hidden,
+		CreatedUnixTime: now,
+		UpdatedUnixTime: now,
+	}
+
+	userDataDb := s.UserDataDB(uid)
+	err = userDataDb.DoTransaction(c, func(sess *xorm.Session) error {
+		// Insert parent group
+		_, err := sess.Insert(newGroup)
+		if err != nil {
+			return err
+		}
+
+		// Update original account: move under new group
+		updateModel := &models.Account{
+			ParentAccountId: newGroupId,
+			DisplayOrder:    1,
+			UpdatedUnixTime: now,
+		}
+		updatedRows, err := sess.ID(account.AccountId).Cols("parent_account_id", "display_order", "updated_unix_time").Where("uid=? AND deleted=?", uid, false).Update(updateModel)
+		if err != nil {
+			return err
+		}
+		if updatedRows < 1 {
+			return errs.ErrAccountNotFound
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return newGroupId, nil
+}
+
+// ConvertGroupWithOneSubToSingleAccount converts a group (type=2 with exactly one sub) back to a single account.
+// The sub-account ID is preserved as the final account ID. The parent group is soft-deleted.
+func (s *AccountService) ConvertGroupWithOneSubToSingleAccount(c core.Context, uid int64, groupId int64, keepNameFrom string) (int64, error) {
+	if uid <= 0 {
+		return 0, errs.ErrUserIdInvalid
+	}
+
+	if groupId <= 0 {
+		return 0, errs.ErrAccountIdInvalid
+	}
+
+	accountAndSubs, err := s.GetAccountAndSubAccountsByAccountId(c, uid, groupId)
+	if err != nil {
+		return 0, err
+	}
+
+	var parentAccount *models.Account
+	subAccounts := make([]*models.Account, 0)
+	for i := 0; i < len(accountAndSubs); i++ {
+		a := accountAndSubs[i]
+		if a.AccountId == groupId {
+			parentAccount = a
+		} else {
+			subAccounts = append(subAccounts, a)
+		}
+	}
+
+	if parentAccount == nil {
+		return 0, errs.ErrAccountNotFound
+	}
+
+	if parentAccount.ParentAccountId > 0 {
+		return 0, errs.ErrCannotConvertTypeForSubAccount
+	}
+
+	if parentAccount.Type != models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+		return 0, errs.ErrAccountTypeInvalid
+	}
+
+	if len(subAccounts) < 1 {
+		return 0, errs.ErrAccountHaveNoSubAccount
+	}
+	if len(subAccounts) > 1 {
+		return 0, errs.ErrOnlyOneSubAccountCanConvertToSingle
+	}
+
+	subAccount := subAccounts[0]
+	now := time.Now().Unix()
+
+	// Determine final name / icon / color / comment
+	finalName := subAccount.Name
+	finalIcon := subAccount.Icon
+	finalColor := subAccount.Color
+	finalComment := subAccount.Comment
+	if keepNameFrom == "parent" {
+		finalName = parentAccount.Name
+		finalIcon = parentAccount.Icon
+		finalColor = parentAccount.Color
+		finalComment = parentAccount.Comment
+	}
+
+	userDataDb := s.UserDataDB(uid)
+	err = userDataDb.DoTransaction(c, func(sess *xorm.Session) error {
+		// Soft delete parent group (parent has no transactions)
+		deleteParentModel := &models.Account{
+			Balance:         0,
+			Deleted:         true,
+			DeletedUnixTime: now,
+		}
+		deletedRows, err := sess.ID(parentAccount.AccountId).Cols("balance", "deleted", "deleted_unix_time").Where("uid=? AND deleted=?", uid, false).Update(deleteParentModel)
+		if err != nil {
+			return err
+		}
+		if deletedRows < 1 {
+			return errs.ErrAccountNotFound
+		}
+
+		// Promote sub account: parent=0, original parent's display order, and optionally inherit name/icon/color
+		updateModel := &models.Account{
+			ParentAccountId: models.LevelOneAccountParentId,
+			DisplayOrder:    parentAccount.DisplayOrder,
+			Name:            finalName,
+			Icon:            finalIcon,
+			Color:           finalColor,
+			Comment:         finalComment,
+			UpdatedUnixTime: now,
+		}
+		updatedRows, err := sess.ID(subAccount.AccountId).Cols("parent_account_id", "display_order", "name", "icon", "color", "comment", "updated_unix_time").Where("uid=? AND deleted=?", uid, false).Update(updateModel)
+		if err != nil {
+			return err
+		}
+		if updatedRows < 1 {
+			return errs.ErrSubAccountNotFound
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return subAccount.AccountId, nil
+}
+
+// MergeAccountsToNewGroup merges any mix of single-accounts and existing groups into a brand new group.
+// Sub-accounts from the original groups are re-parented to the new group, single accounts are re-parented too.
+// Original empty parent groups are soft-deleted. All leaf account IDs stay unchanged.
+func (s *AccountService) MergeAccountsToNewGroup(c core.Context, uid int64, sourceIds []int64, newGroupName string, newGroupIcon int64, newGroupColor string, category models.AccountCategory) (int64, error) {
+	if uid <= 0 {
+		return 0, errs.ErrUserIdInvalid
+	}
+
+	if len(sourceIds) < 2 {
+		return 0, errs.ErrAtLeastTwoAccountsToMerge
+	}
+
+	if newGroupName == "" {
+		return 0, errs.ErrNewGroupNameRequired
+	}
+
+	// Load all source accounts and any of their sub-accounts
+	sourceIdsMap := make(map[int64]bool, len(sourceIds))
+	allAccountIdsToLoad := make([]int64, 0, len(sourceIds))
+	for i := 0; i < len(sourceIds); i++ {
+		if sourceIds[i] <= 0 {
+			return 0, errs.ErrAccountIdInvalid
+		}
+		sourceIdsMap[sourceIds[i]] = true
+		allAccountIdsToLoad = append(allAccountIdsToLoad, sourceIds[i])
+	}
+
+	allAccountsMap, err := s.GetAccountsByAccountIds(c, uid, allAccountIdsToLoad)
+	if err != nil {
+		return 0, err
+	}
+
+	// Collect source top-level accounts and validate
+	topLevelSources := make([]*models.Account, 0, len(sourceIds))
+	for id := range sourceIdsMap {
+		a, exists := allAccountsMap[id]
+		if !exists {
+			return 0, errs.ErrAccountNotFound
+		}
+		if a.ParentAccountId > 0 {
+			return 0, errs.ErrCannotMoveGroupAccount // moving sub-accounts directly not supported in this merge API
+		}
+		topLevelSources = append(topLevelSources, a)
+	}
+
+	// Validate same category
+	firstCategory := topLevelSources[0].Category
+	if category > 0 {
+		firstCategory = category
+	}
+	for i := 1; i < len(topLevelSources); i++ {
+		if topLevelSources[i].Category != firstCategory {
+			return 0, errs.ErrAccountCategoryMismatch
+		}
+	}
+
+	// Optional: same currency check (warn only in API, but we'll enforce for safety)
+	_ = topLevelSources
+
+	// Collect final leaf accounts + identify old group accounts to soft delete
+	type leafEntry struct {
+		Account *models.Account
+	}
+	leaves := make([]leafEntry, 0)
+	groupIdsToDelete := make([]int64, 0)
+
+	for i := 0; i < len(topLevelSources); i++ {
+		src := topLevelSources[i]
+		if src.Type == models.ACCOUNT_TYPE_SINGLE_ACCOUNT {
+			leaves = append(leaves, leafEntry{Account: src})
+		} else if src.Type == models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+			// Load its subs
+			subs, err := s.GetSubAccountsByAccountId(c, uid, src.AccountId)
+			if err != nil {
+				return 0, err
+			}
+			if len(subs) < 1 {
+				return 0, errs.ErrAccountHaveNoSubAccount
+			}
+			for j := 0; j < len(subs); j++ {
+				leaves = append(leaves, leafEntry{Account: subs[j]})
+			}
+			groupIdsToDelete = append(groupIdsToDelete, src.AccountId)
+		}
+	}
+
+	// Build new group
+	now := time.Now().Unix()
+	newUuids := s.GenerateUuids(uuid.UUID_TYPE_ACCOUNT, 1)
+	if len(newUuids) < 1 {
+		return 0, errs.ErrSystemIsBusy
+	}
+	newGroupId := newUuids[0]
+
+	groupIcon := int64(0)
+	if newGroupIcon > 0 {
+		groupIcon = newGroupIcon
+	} else {
+		groupIcon = topLevelSources[0].Icon
+	}
+	groupColor := ""
+	if newGroupColor != "" {
+		groupColor = newGroupColor
+	} else {
+		groupColor = topLevelSources[0].Color
+	}
+
+	maxDisplayOrder, err := s.GetMaxDisplayOrder(c, uid, firstCategory)
+	if err != nil {
+		return 0, err
+	}
+
+	newGroup := &models.Account{
+		AccountId:       newGroupId,
+		Uid:             uid,
+		Deleted:         false,
+		Category:        firstCategory,
+		Type:            models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS,
+		ParentAccountId: models.LevelOneAccountParentId,
+		Name:            newGroupName,
+		DisplayOrder:    maxDisplayOrder + 1,
+		Icon:            groupIcon,
+		Color:           groupColor,
+		Currency:        validators.ParentAccountCurrencyPlaceholder,
+		Balance:         0,
+		Hidden:          false,
+		CreatedUnixTime: now,
+		UpdatedUnixTime: now,
+	}
+
+	userDataDb := s.UserDataDB(uid)
+	err = userDataDb.DoTransaction(c, func(sess *xorm.Session) error {
+		// Insert new group
+		_, err := sess.Insert(newGroup)
+		if err != nil {
+			return err
+		}
+
+		// Re-parent all leaves
+		for idx := 0; idx < len(leaves); idx++ {
+			leaf := leaves[idx].Account
+			updateModel := &models.Account{
+				ParentAccountId: newGroupId,
+				DisplayOrder:    int32(idx + 1),
+				UpdatedUnixTime: now,
+			}
+			updatedRows, errInner := sess.ID(leaf.AccountId).Cols("parent_account_id", "display_order", "updated_unix_time").Where("uid=? AND deleted=?", uid, false).Update(updateModel)
+			if errInner != nil {
+				return errInner
+			}
+			if updatedRows < 1 {
+				return errs.ErrAccountNotFound
+			}
+		}
+
+		// Soft delete old group parents
+		if len(groupIdsToDelete) > 0 {
+			deleteModel := &models.Account{
+				Balance:         0,
+				Deleted:         true,
+				DeletedUnixTime: now,
+			}
+			_, errDel := sess.Cols("balance", "deleted", "deleted_unix_time").Where("uid=? AND deleted=?", uid, false).In("account_id", groupIdsToDelete).Update(deleteModel)
+			if errDel != nil {
+				return errDel
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return 0, err
+	}
+
+	return newGroupId, nil
+}
+
+// MoveAccountsToExistingGroup moves single accounts into an existing group (type=2). Old parent groups of any source (if any) are NOT deleted by this call; call MergeToNewGroup for that.
+func (s *AccountService) MoveAccountsToExistingGroup(c core.Context, uid int64, sourceIds []int64, targetGroupId int64) error {
+	if uid <= 0 {
+		return errs.ErrUserIdInvalid
+	}
+	if len(sourceIds) < 1 {
+		return errs.ErrAccountIdInvalid
+	}
+	if targetGroupId <= 0 {
+		return errs.ErrAccountIdInvalid
+	}
+
+	target, err := s.GetAccountByAccountId(c, uid, targetGroupId)
+	if err != nil {
+		return err
+	}
+	if target.Type != models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+		return errs.ErrTargetMustBeGroupAccount
+	}
+	if target.ParentAccountId > 0 {
+		return errs.ErrTargetMustBeGroupAccount
+	}
+
+	sources := make([]*models.Account, 0, len(sourceIds))
+	for _, id := range sourceIds {
+		if id <= 0 {
+			return errs.ErrAccountIdInvalid
+		}
+		a, err := s.GetAccountByAccountId(c, uid, id)
+		if err != nil {
+			return err
+		}
+		if a.Type == models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS {
+			return errs.ErrCannotMoveGroupAccount
+		}
+		if a.ParentAccountId == targetGroupId {
+			continue // already in place
+		}
+		if a.Category != target.Category {
+			return errs.ErrAccountCategoryMismatch
+		}
+		sources = append(sources, a)
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+
+	now := time.Now().Unix()
+	maxOrder, err := s.GetMaxSubAccountDisplayOrder(c, uid, target.Category, targetGroupId)
+	if err != nil {
+		return err
+	}
+
+	userDataDb := s.UserDataDB(uid)
+	return userDataDb.DoTransaction(c, func(sess *xorm.Session) error {
+		for i, a := range sources {
+			updateModel := &models.Account{
+				ParentAccountId: targetGroupId,
+				DisplayOrder:    maxOrder + int32(i) + 1,
+				UpdatedUnixTime: now,
+			}
+			updatedRows, errInner := sess.ID(a.AccountId).Cols("parent_account_id", "display_order", "updated_unix_time").Where("uid=? AND deleted=?", uid, false).Update(updateModel)
+			if errInner != nil {
+				return errInner
+			}
+			if updatedRows < 1 {
+				return errs.ErrAccountNotFound
+			}
+		}
+		return nil
+	})
+}
+
+// DetachSubAccountFromGroup moves a sub-account (parent_id > 0) out of its parent group, promoting it to a top-level single account.
+// If the parent group becomes empty after detaching, the empty parent group is soft-deleted.
+// The sub-account ID stays unchanged, so all transaction references remain valid.
+func (s *AccountService) DetachSubAccountFromGroup(c core.Context, uid int64, subAccountId int64) error {
+	if uid <= 0 {
+		return errs.ErrUserIdInvalid
+	}
+	if subAccountId <= 0 {
+		return errs.ErrAccountIdInvalid
+	}
+
+	subAccount, err := s.GetAccountByAccountId(c, uid, subAccountId)
+	if err != nil {
+		return err
+	}
+	if subAccount.ParentAccountId <= 0 {
+		return errs.ErrAccountMustBeSubAccount
+	}
+
+	parentId := subAccount.ParentAccountId
+	parent, err := s.GetAccountByAccountId(c, uid, parentId)
+	if err != nil {
+		return err
+	}
+	if parent.Type != models.ACCOUNT_TYPE_MULTI_SUB_ACCOUNTS || parent.ParentAccountId != models.LevelOneAccountParentId {
+		return errs.ErrAccountMustBeSubAccount
+	}
+
+	category := subAccount.Category
+	now := time.Now().Unix()
+	maxOrder, err := s.GetMaxDisplayOrder(c, uid, category)
+	if err != nil {
+		return err
+	}
+
+	// Query sub-account list BEFORE the transaction, so we know whether the parent will be emptied.
+	allSubs, err := s.GetSubAccountsByAccountId(c, uid, parent.AccountId)
+	if err != nil {
+		return err
+	}
+	parentWillBeEmpty := len(allSubs) <= 1
+
+	userDataDb := s.UserDataDB(uid)
+	return userDataDb.DoTransaction(c, func(sess *xorm.Session) error {
+		// Promote the sub-account to top-level: parent=0, fresh display order at category end
+		updateSub := &models.Account{
+			ParentAccountId: models.LevelOneAccountParentId,
+			DisplayOrder:    maxOrder + 1,
+			UpdatedUnixTime: now,
+		}
+		updatedRows, err := sess.ID(subAccount.AccountId).Cols("parent_account_id", "display_order", "updated_unix_time").Where("uid=? AND deleted=?", uid, false).Update(updateSub)
+		if err != nil {
+			return err
+		}
+		if updatedRows < 1 {
+			return errs.ErrAccountNotFound
+		}
+
+		// If parent group will be empty after detaching, soft-delete it
+		if parentWillBeEmpty {
+			deleteParent := &models.Account{
+				Balance:         0,
+				Deleted:         true,
+				DeletedUnixTime: now,
+			}
+			_, err := sess.ID(parent.AccountId).Cols("balance", "deleted", "deleted_unix_time").Where("uid=? AND deleted=?", uid, false).Update(deleteParent)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }

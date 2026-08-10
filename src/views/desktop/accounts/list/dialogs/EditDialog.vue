@@ -29,15 +29,18 @@
                         <template v-if="account.type === AccountType.MultiSubAccounts.type">
                             <v-tab :key="idx" :value="idx" v-for="(subAccount, idx) in subAccounts">
                                 <span>{{ tt('Sub Account') + ' #' + (idx + 1) }}</span>
-                                <v-btn class="ms-2" color="default" size="24" variant="text"
-                                       :icon="mdiCallSplit"
+                                <v-btn class="ms-2" color="warning" density="compact" variant="text"
+                                       :icon="true"
                                        v-if="editAccountId && !isNewAccount(subAccount)"
                                        @click="detachSubAccount(subAccount)">
+                                    <v-icon :icon="mdiArrowRight" size="20" />
                                     <v-tooltip activator="parent" location="top">{{ tt('Detach from Group') }}</v-tooltip>
                                 </v-btn>
-                                <v-btn class="ms-1" color="error" size="24" variant="text"
-                                       :icon="mdiDeleteOutline"
-                                       @click="removeSubAccount(subAccount)"></v-btn>
+                                <v-btn class="ms-1" color="error" density="compact" variant="text"
+                                       :icon="true"
+                                       @click="removeSubAccount(subAccount)">
+                                    <v-icon :icon="mdiDeleteOutline" size="24" />
+                                </v-btn>
                             </v-tab>
                         </template>
                     </v-tabs>
@@ -225,7 +228,7 @@ import { generateRandomUUID } from '@/lib/misc.ts';
 import {
     mdiPlus,
     mdiDeleteOutline,
-    mdiCallSplit
+    mdiArrowRight
 } from '@mdi/js';
 
 interface AccountEditResponse {

@@ -45,7 +45,8 @@ ezbookkeeping 桌面端账户模块需要完善账户关系管理功能，支持
 | `src/models/account.ts` | 新增 `SubAccountDetachRequest` 接口 |
 
 ### 2.3 提交记录
-- Commit `905f24b0`：17 files changed, +1976 lines
+- Commit `905f24b0`：17 files changed, +1976 lines — 主体功能实现
+- Commit `99ab8890`：修复 EditDialog.vue 移出组图标渲染问题
 - 已推送到 `https://github.com/lqjqtd/ezbookkeeping` 的 main 分支
 
 ---
@@ -111,7 +112,7 @@ ezbookkeeping 桌面端账户模块需要完善账户关系管理功能，支持
 2. **UI 补全**：完成"移动到已有组"的前端 UI 接入
 3. **测试覆盖**：补充后端 Service 层单元测试，覆盖合并/转换/拆分的边界场景
 4. **多语言**：补全其他语言文件的 i18n 词条
-5. **图标调试**：确认 EditDialog.vue 中移出组图标在用户环境中正常显示（如需可进一步换用其他 mdi 图标如 `mdiCallSplit`）
+5. **图标修复**：EditDialog.vue 移出组按钮图标已通过 `<v-icon>` 包装修复（commit `99ab8890`）
 
 ---
 
